@@ -1,6 +1,6 @@
-# 🔬 Steel Surface Defect Classification & Variable Boundary Localization
+# 🔬 Steel Surface Defect Classification, Exact Boundary Shape & Spatial Localization
 
-An industrial-grade computer vision application for detecting, classifying, and segmenting surface defects on hot-rolled and cold-rolled steel strips. Powered by **MobileNetV2** (transfer learning) and a **Custom CNN** baseline, trained and benchmarked on the **NEU Surface Defect Database**.
+An industrial-grade computer vision application for detecting, classifying, segmenting, and spatially locating surface defects on hot-rolled and cold-rolled steel strips. Powered by **MobileNetV2** (transfer learning) and a **Custom CNN** baseline, trained and benchmarked on the **NEU Surface Defect Database**.
 
 ---
 
@@ -13,10 +13,17 @@ An industrial-grade computer vision application for detecting, classifying, and 
   - `Pitted Surface (PS)`: Localized cavities, crater depressions, and pinholes.
   - `Rolled-in Scale (RS)`: Elongated dark mill scale tracks pressed during rolling.
   - `Scratches (Sc)`: Sharp linear abrasions and transverse gouges.
-- **Organic Variable Boundary Localization**:
-  - Rather than rigid bounding boxes, the system extracts **adaptive polygonal contours** hugging the exact irregular geometry of detected defect islands.
-  - Fuses deep semantic **Grad-CAM attention** with localized high-resolution gradient & contrast anomalies.
-  - User-configurable sensitivity threshold, minimum island size, contour thickness, and fill opacity.
+- **Exact Shape Boundary Delineation**:
+  - Rather than generic circular blobs or loose bounding boxes, the system extracts **pixel-accurate polygonal contours hugging the EXACT physical geometry** of every defect (e.g. following fine crack networks, linear scratch furrows, flaky patch perimeters, or crater cavities).
+  - Uses defect-specific physical morphology (directional line filters, black-hat / top-hat transforms, multi-scale illumination correction, and adaptive Otsu thresholding).
+- **Comprehensive Spatial Defect Localization**:
+  - Pinpoints the **exact location coordinates** of every detected defect island:
+    - **Centroid**: $(X, Y)$ in pixel and normalized coordinates.
+    - **Bounding Box**: $[X_{min}, Y_{min}, X_{max}, Y_{max}]$ framing the defect.
+    - **Defect Dimensions**: Width $\times$ Height in pixels.
+    - **Plate Surface Zone**: Quadrant position on the strip (`Center`, `Top-Left`, `Middle-Right`, etc.).
+  - Visual target pins / crosshairs and coordinate badges on the inspection overlay.
+  - Interactive CSV coordinate export and annotated image download.
 - **Dual Deep Learning Models**:
   - **MobileNetV2**: Inverted residual depthwise separable architecture fine-tuned for high throughput and sub-50ms inference.
   - **Custom CNN**: 4-block baseline architecture for benchmark comparison.

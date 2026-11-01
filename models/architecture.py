@@ -29,11 +29,12 @@ def build_mobilenet_v2(input_shape=INPUT_SHAPE, num_classes=NUM_CLASSES, weights
         weights=weights
     )
     
-    # Freeze initial feature extraction layers if transfer learning
-    # Unfreeze top layers for fine-tuning
+    # If pretrained weights provided, freeze lower layers for transfer learning
+    # If training from scratch (weights=None), keep all layers trainable
     base_model.trainable = True
-    for layer in base_model.layers[:-30]:
-        layer.trainable = False
+    if weights is not None:
+        for layer in base_model.layers[:-30]:
+            layer.trainable = False
 
     inputs = base_model.input
     x = base_model.output

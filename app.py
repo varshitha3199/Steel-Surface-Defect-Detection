@@ -1,3 +1,4 @@
+
 import json
 import time
 from pathlib import Path
@@ -6,6 +7,7 @@ import numpy as np
 import streamlit as st
 import tensorflow as tf
 from PIL import Image
+from ultralytics import YOLO
 
 
 # --------------------------------------------------
@@ -14,16 +16,17 @@ from PIL import Image
 
 APP_DIR = Path(__file__).resolve().parent
 
-MODEL_PATH = APP_DIR / "mobilenetv2_defect_model.keras"
+CLASSIFIER_PATH = APP_DIR / "mobilenetv2_defect_model.keras"
 CLASS_NAMES_PATH = APP_DIR / "class_names.json"
+DETECTOR_PATH = APP_DIR / "best.pt"
 
 
 # --------------------------------------------------
 # PROFESSIONAL APPLICATION STYLE
-# No background image required.
 # --------------------------------------------------
 
 def set_background():
+
     st.markdown(
         """
         <style>
@@ -49,7 +52,6 @@ def set_background():
 
         h1, h2, h3 {
             color: #ffffff !important;
-            letter-spacing: -0.02em;
         }
 
         p, label, li,
@@ -60,12 +62,8 @@ def set_background():
         div[data-testid="stFileUploader"] {
             padding: 1rem;
             border-radius: 16px;
-            background: rgba(255, 255, 255, 0.07);
-            border: 1px solid rgba(255, 255, 255, 0.18);
-        }
-
-        div[data-testid="stFileUploader"] section {
-            background: transparent;
+            background: rgba(255,255,255,0.07);
+            border: 1px solid rgba(255,255,255,0.18);
         }
 
         div[data-testid="stButton"] > button {
@@ -74,62 +72,60 @@ def set_background():
             border-radius: 12px;
             color: white;
             font-weight: 700;
-            background: linear-gradient(
-                100deg,
-                #b64f76,
-                #d77e9e
-            );
+            background: #2878b5;
             border: none;
-            transition: 0.2s ease;
         }
 
         div[data-testid="stButton"] > button:hover {
+            background: #1e6094;
             color: white;
-            background: linear-gradient(
-                100deg,
-                #963c60,
-                #c8668b
-            );
-            border: 1px solid #ffffff;
-        }
-
-        div[data-testid="stProgress"] > div > div {
-            background-color: #d77e9e;
         }
 
         div[data-testid="stImage"] img {
             border-radius: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.18);
-        }
-
-        [data-testid="stAlert"] {
-            border-radius: 12px;
         }
         </style>
         """,
-        unsafe_allow_html=True,
+        unsafe_allow_html=True
     )
 
 
 # --------------------------------------------------
-# LOAD TRAINED MODEL
+# LOAD MOBILE NET V2 CLASSIFIER
 # --------------------------------------------------
 
 @st.cache_resource
-def get_model():
-    if not MODEL_PATH.exists():
+def get_classifier():
+
+    if not CLASSIFIER_PATH.exists():
         raise FileNotFoundError(
-            f"Model file not found: {MODEL_PATH}"
+            f"Classifier not found: {CLASSIFIER_PATH}"
         )
 
-    return tf.keras.models.load_model(MODEL_PATH)
+    return tf.keras.models.load_model(CLASSIFIER_PATH)
 
 
 # --------------------------------------------------
-# PREPROCESS IMAGE
+# LOAD YOLOV8 DETECTOR
+# --------------------------------------------------
+
+@st.cache_resource
+def get_detector():
+
+    if not DETECTOR_PATH.exists():
+        raise FileNotFoundError(
+            f"YOLOv8 model not found: {DETECTOR_PATH}"
+        )
+
+    return YOLO(str(DETECTOR_PATH))
+
+
+# --------------------------------------------------
+# CLASSIFIER PREPROCESSING
 # --------------------------------------------------
 
 def prepare_image(image):
+
     image = image.convert("L").resize((160, 160))
 
     pixels = np.asarray(
@@ -151,72 +147,159 @@ def prepare_image(image):
 
 
 # --------------------------------------------------
+# MOBILE NET V2 PREDICTION
+# --------------------------------------------------
+
+def classify_image(model, image):
+
+    image_array = prepare_image(image)
+
+    # Warm-up
+    model(image_array, training=False).numpy()
+
+    timings = []
+
+    for _ in range(5):
+
+        start = time.perf_counter()
+
+        scores = model(
+            image_array,
+            training=False
+        ).numpy()[0]
+
+        timings.append(
+            (time.perf_counter() - start) * 1000
+        )
+
+    best_index = int(np.argmax(scores))
+
+    return (
+        scores,
+        best_index,
+        float(np.median(timings))
+    )
+
+
+# --------------------------------------------------
+# YOLOV8 DETECTION
+# --------------------------------------------------
+
+
+def detect_objects(model, image, confidence):
+
+    start = time.perf_counter()
+
+    results = model.predict(
+        source=image,
+        conf=confidence,
+        iou=0.45,
+        imgsz=640,
+        verbose=False
+    )
+
+    elapsed = (time.perf_counter() - start) * 1000
+
+    result = results[0]
+
+    # Generate image with bounding boxes
+    plotted_image = result.plot()
+
+    # Convert BGR to RGB
+    annotated_image = np.ascontiguousarray(
+        plotted_image[:, :, ::-1]
+    )
+
+    detections = []
+
+    for box in result.boxes:
+
+        class_id = int(box.cls[0])
+        score = float(box.conf[0])
+
+        coordinates = [
+            round(float(value), 2)
+            for value in box.xyxy[0].tolist()
+        ]
+
+        detections.append({
+            "class": model.names[class_id],
+            "confidence": score,
+            "coordinates": coordinates
+        })
+
+    return annotated_image, detections, elapsed
+
+
+
+# --------------------------------------------------
 # MAIN APPLICATION
 # --------------------------------------------------
 
 def main():
 
-    # Page configuration must come first.
     st.set_page_config(
         page_title="Steel Surface Defect Detection",
         page_icon="🔍",
         layout="wide"
     )
 
-    # Apply the CSS theme.
     set_background()
 
-    # Application heading.
     st.title("Steel Surface Defect Detection")
 
     st.write(
-        "AI-powered steel inspection using MobileNetV2. "
-        "Upload a steel surface image to identify its defect category."
+        "AI-powered steel inspection using "
+        "MobileNetV2 classification and YOLOv8 "
+        "object detection."
     )
 
     st.divider()
 
-    # Load class names and model.
+    # Load models and class names.
+
     try:
+
         with open(
             CLASS_NAMES_PATH,
             "r",
             encoding="utf-8"
         ) as file:
+
             class_names = json.load(file)
 
-        model = get_model()
+        classifier = get_classifier()
+        detector = get_detector()
 
     except Exception as error:
-        st.error(
-            "Could not load the model or class names. "
-            "Make sure mobilenetv2_defect_model.keras and "
-            "class_names.json are in the same folder as app.py.\n\n"
-            f"Details: {error}"
-        )
+
+        st.error(f"Model loading failed: {error}")
         return
 
-    # Image upload.
+    # Upload image.
+
     st.subheader("Upload Steel Image")
 
     uploaded_file = st.file_uploader(
         "Choose a steel surface image",
-        type=["png", "jpg", "jpeg", "bmp"],
-        key="steel_defect_image_uploader"
+        type=["png", "jpg", "jpeg", "bmp"]
     )
 
     if uploaded_file is None:
-        st.info("Upload an image to begin defect detection.")
+
+        st.info("Upload an image to begin inspection.")
         return
 
-    # Read uploaded image.
     try:
+
         image = Image.open(uploaded_file).convert("RGB")
 
     except Exception as error:
-        st.error(f"Could not open the uploaded image: {error}")
-        return
 
+        st.error(f"Could not open image: {error}")
+        return
+    st.write("Image shape:", annotated_image.shape)
+    st.write("Number of detections:", len(detections))
     st.image(
         image,
         caption="Uploaded steel surface image",
@@ -225,70 +308,68 @@ def main():
 
     st.divider()
 
-    # Detection button.
-    detect_clicked = st.button("✦ Detect Defect")
+    # Detection confidence.
 
-    if not detect_clicked:
+    st.subheader("Detection Settings")
+
+    confidence = st.slider(
+        "YOLOv8 confidence threshold",
+        min_value=0.10,
+        max_value=0.90,
+        value=0.25,
+        step=0.05
+    )
+
+    if not st.button("Detect Defect"):
+
         return
 
-    # Perform prediction.
     try:
-        with st.spinner("Analyzing the steel surface..."):
 
-            image_array = prepare_image(image)
+        with st.spinner("Analyzing steel surface..."):
 
-            # Warm up the model.
-            model(
-                image_array,
-                training=False
-            ).numpy()
+            # MobileNetV2 classification.
 
-            # Measure inference latency.
-            timings = []
+            scores, best_index, classifier_time = (
+                classify_image(classifier, image)
+            )
 
-            for _ in range(10):
-                start = time.perf_counter()
+            # YOLOv8 detection.
 
-                model(
-                    image_array,
-                    training=False
-                ).numpy()
+            annotated_image, detections, detector_time = (
+                detect_objects(
+                    detector,
+                    image,
+                    confidence
+                )
+            )
+            st.write("YOLO detection count:", len(detections))
 
-                elapsed = (
-                    time.perf_counter() - start
-                ) * 1000
+        # --------------------------------------------------
+        # CLASSIFICATION RESULTS
+        # --------------------------------------------------
 
-                timings.append(elapsed)
+        st.success("Inspection completed!")
 
-            # Get prediction scores.
-            scores = model(
-                image_array,
-                training=False
-            ).numpy()[0]
+        st.divider()
 
-            best_index = int(np.argmax(scores))
-
-        # Show prediction results.
-        st.success("Prediction completed!")
-
-        st.subheader("Prediction Result")
+        st.header("1. Defect Classification")
 
         st.write(
             "**Predicted defect:**",
-            class_names[best_index]
+            class_names[best_index].replace("_", " ")
         )
 
         st.write(
-            f"**Model confidence:** "
+            f"**Classification confidence:** "
             f"{scores[best_index] * 100:.2f}%"
         )
 
         st.write(
-            f"**Median inference time:** "
-            f"{np.median(timings):.2f} ms"
+            f"**Median classification time:** "
+            f"{classifier_time:.2f} ms"
         )
 
-        # Display all six class scores.
         st.subheader("Class-wise Scores")
 
         for name, score in zip(class_names, scores):
@@ -299,16 +380,77 @@ def main():
             )
 
             st.progress(
-                float(np.clip(score, 0.0, 1.0))
+                float(np.clip(score, 0, 1))
             )
 
+        # --------------------------------------------------
+        # OBJECT DETECTION RESULTS
+        # --------------------------------------------------
+
+        st.divider()
+
+        st.header("2. YOLOv8 Defect Detection")
+
+        if detections:
+
+            st.image(
+                annotated_image,
+                caption="Detected steel defects with bounding boxes",
+                use_container_width=True
+            )
+
+            st.write(
+                f"**Total detected boxes:** {len(detections)}"
+            )
+
+            for index, detection in enumerate(detections, 1):
+
+                st.write(
+                    f"**Detection {index}:** "
+                    f"{detection['class'].replace('_', ' ')}"
+                )
+
+                st.write(
+                    f"Confidence: "
+                    f"{detection['confidence'] * 100:.2f}%"
+                )
+
+                st.caption(
+                    f"Bounding-box coordinates (x1, y1, x2, y2): "
+                    f"{detection['coordinates']}"
+                )
+
+        else:
+
+            st.info(
+                "YOLOv8 did not detect any defects "
+                "above the selected confidence threshold."
+            )
+
+            st.image(
+                image,
+                caption="Original image - no boxes detected",
+                use_container_width=True
+            )
+
+        st.write(
+            f"**YOLOv8 inference time:** "
+            f"{detector_time:.2f} ms"
+        )
+
+        st.divider()
+
         st.caption(
-            "This model recognizes six defect categories and "
-            "has not been trained to recognize normal steel surfaces."
+            "MobileNetV2 performs image classification, while "
+            "YOLOv8 performs object detection and localization. "
+            "Both models provide independent predictions. "
+            "The classifier has not been trained to recognize "
+            "normal steel surfaces."
         )
 
     except Exception as error:
-        st.error(f"Detection failed: {error}")
+
+        st.error(f"Inspection failed: {error}")
 
 
 # --------------------------------------------------
